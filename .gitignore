@@ -1,0 +1,4 @@
+joplin-tui
+*.exe
+config.json
+.env
