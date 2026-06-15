@@ -43,6 +43,15 @@ type Note struct {
 	UpdatedTime int64  `json:"updated_time"`
 }
 
+// Resource is a Joplin attachment (image, PDF, text file, …) linked to a note.
+type Resource struct {
+	ID            string `json:"id"`
+	Title         string `json:"title"`
+	Mime          string `json:"mime"`
+	Filename      string `json:"filename"`
+	FileExtension string `json:"file_extension"`
+}
+
 type pagedResponse struct {
 	Items   json.RawMessage `json:"items"`
 	HasMore bool            `json:"has_more"`
@@ -145,6 +154,35 @@ func (c *Client) Notes(ctx context.Context, folderID string) ([]Note, error) {
 	return notes, nil
 }
 
+// NoteResources lists the attachments (resources) linked to a note.
+func (c *Client) NoteResources(ctx context.Context, noteID string) ([]Resource, error) {
+	q := url.Values{}
+	q.Set("fields", "id,title,mime,filename,file_extension")
+	var rs []Resource
+	if err := c.getAllPages(ctx, "/notes/"+noteID+"/resources", q, &rs); err != nil {
+		return nil, err
+	}
+	return rs, nil
+}
+
+// ResourceFile downloads the raw bytes of an attachment.
+func (c *Client) ResourceFile(ctx context.Context, id string) ([]byte, error) {
+	return c.do(ctx, http.MethodGet, c.buildURL("/resources/"+id+"/file", nil), nil)
+}
+
+// Search runs a full-text search and returns matching notes across all notebooks.
+func (c *Client) Search(ctx context.Context, query string) ([]Note, error) {
+	q := url.Values{}
+	q.Set("query", query)
+	q.Set("type", "note")
+	q.Set("fields", "id,title,parent_id,updated_time")
+	var notes []Note
+	if err := c.getAllPages(ctx, "/search", q, &notes); err != nil {
+		return nil, err
+	}
+	return notes, nil
+}
+
 // GetNote fetches a single note including its body.
 func (c *Client) GetNote(ctx context.Context, id string) (Note, error) {
 	q := url.Values{}
@@ -215,5 +253,51 @@ func (c *Client) UpdateNoteBody(ctx context.Context, id, body string) error {
 		return err
 	}
 	_, err = c.do(ctx, http.MethodPut, c.buildURL("/notes/"+id, nil), bytes.NewReader(payload))
+	return err
+}
+
+// CreateFolder creates a new top-level notebook with the given title.
+func (c *Client) CreateFolder(ctx context.Context, title string) (Folder, error) {
+	payload, err := json.Marshal(map[string]string{"title": title})
+	if err != nil {
+		return Folder{}, err
+	}
+	data, err := c.do(ctx, http.MethodPost, c.buildURL("/folders", nil), bytes.NewReader(payload))
+	if err != nil {
+		return Folder{}, err
+	}
+	var f Folder
+	if err := json.Unmarshal(data, &f); err != nil {
+		return Folder{}, err
+	}
+	return f, nil
+}
+
+// CreateNote creates a new note with the given title inside the notebook parentID.
+func (c *Client) CreateNote(ctx context.Context, title, parentID string) (Note, error) {
+	payload, err := json.Marshal(map[string]string{"title": title, "parent_id": parentID})
+	if err != nil {
+		return Note{}, err
+	}
+	data, err := c.do(ctx, http.MethodPost, c.buildURL("/notes", nil), bytes.NewReader(payload))
+	if err != nil {
+		return Note{}, err
+	}
+	var n Note
+	if err := json.Unmarshal(data, &n); err != nil {
+		return Note{}, err
+	}
+	return n, nil
+}
+
+// DeleteFolder deletes a notebook and the notes it contains.
+func (c *Client) DeleteFolder(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, c.buildURL("/folders/"+id, nil), nil)
+	return err
+}
+
+// DeleteNote deletes a single note.
+func (c *Client) DeleteNote(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodDelete, c.buildURL("/notes/"+id, nil), nil)
 	return err
 }

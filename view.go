@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
@@ -47,7 +48,7 @@ func (m model) View() string {
 		notebooksWidth-2, innerH, m.focus == paneNotebooks)
 
 	notes := m.renderPane(
-		"Notes",
+		m.notesTitle(),
 		m.noteLines(notesWidth-2, innerH),
 		notesWidth-2, innerH, m.focus == paneNotes)
 
@@ -111,6 +112,13 @@ func (m model) noteLines(w, h int) []string {
 	return out
 }
 
+func (m model) notesTitle() string {
+	if m.searchMode {
+		return "Search: " + m.searchQuery
+	}
+	return "Notes"
+}
+
 func (m model) previewTitle() string {
 	if m.note.ID == "" {
 		return "Preview"
@@ -128,6 +136,25 @@ func (m model) previewLines(w, h int) []string {
 		hint := "Select a note and press Enter.\n\nPress 'e' to edit in $EDITOR."
 		return wrapBlock(lipgloss.NewStyle().Foreground(colDim).Render(hint), w, rows)
 	}
+
+	// Reserve the bottom of the pane for an attachments section (up to half the
+	// pane height) so the note body stays visible above it.
+	attRows := 0
+	if n := len(m.resources); n > 0 {
+		attRows = n + 1 // +1 for the divider
+		if cap := rows / 2; attRows > cap {
+			attRows = cap
+		}
+		if attRows < 2 {
+			attRows = 0 // not enough room to show anything useful
+		}
+	}
+	attach := m.attachmentLines(w, attRows)
+	bodyRows := rows - len(attach)
+	if bodyRows < 1 {
+		bodyRows = 1
+	}
+
 	var wrapped []string
 	for _, line := range strings.Split(m.note.Body, "\n") {
 		wrapped = append(wrapped, wrapLine(line, w)...)
@@ -135,36 +162,97 @@ func (m model) previewLines(w, h int) []string {
 	if m.previewLine > len(wrapped) {
 		m.previewLine = len(wrapped)
 	}
-	end := m.previewLine + rows
+	end := m.previewLine + bodyRows
 	if end > len(wrapped) {
 		end = len(wrapped)
 	}
-	visible := wrapped[m.previewLine:end]
-	// Pad to fill the pane height.
-	for len(visible) < rows {
+	var visible []string
+	if m.previewLine < len(wrapped) {
+		visible = append(visible, wrapped[m.previewLine:end]...)
+	}
+	for len(visible) < bodyRows {
 		visible = append(visible, "")
 	}
-	return visible
+	return append(visible, attach...)
+}
+
+// attachmentLines renders the attachments section: a divider followed by a
+// windowed, highlightable list of the note's resources.
+func (m model) attachmentLines(w, maxRows int) []string {
+	if len(m.resources) == 0 || maxRows < 2 {
+		return nil
+	}
+	out := []string{lipgloss.NewStyle().Foreground(colDim).Render(strings.Repeat("─", w))}
+
+	listRows := maxRows - 1
+	start := 0
+	if m.resCursor >= 0 {
+		start = scrollStart(m.resCursor, listRows, len(m.resources))
+	}
+	for i := start; i < len(m.resources) && len(out)-1 < listRows; i++ {
+		r := m.resources[i]
+		icon := "📎"
+		if strings.HasPrefix(r.Mime, "image/") {
+			icon = "🖼"
+		}
+		text := fmt.Sprintf(" %s %s", icon, resourceName(r))
+		st := lipgloss.NewStyle().Width(w)
+		if i == m.resCursor {
+			st = st.Background(colSelected).Foreground(lipgloss.Color("231")).Bold(true)
+		} else {
+			st = st.Foreground(colDim)
+		}
+		out = append(out, st.Render(truncate(text, w)))
+	}
+	return out
 }
 
 func (m model) renderFooter() string {
+	// Text-input overlay (creating a notebook/note).
+	if m.inputActive {
+		label, action := "New notebook: ", "enter save"
+		switch m.inputKind {
+		case inputNote:
+			label = "New note: "
+		case inputSearch:
+			label, action = "Search: ", "enter search"
+		}
+		left := lipgloss.NewStyle().Foreground(colTitle).Bold(true).Render(label) +
+			m.inputBuffer + "▏"
+		return joinFooter(left, action+" · esc cancel", m.width)
+	}
+
+	// Confirmation overlay (deleting a notebook/note).
+	if m.confirmActive {
+		what := "Delete note \"" + m.confirmName + "\"?"
+		if m.confirmKind == deleteNotebook {
+			what = "Delete notebook \"" + m.confirmName + "\" and all its notes?"
+		}
+		left := lipgloss.NewStyle().Foreground(colErr).Bold(true).Render(what)
+		return joinFooter(left, "y confirm · n cancel", m.width)
+	}
+
 	var left string
 	switch {
 	case m.err != nil:
 		left = lipgloss.NewStyle().Foreground(colErr).Render("✗ " + oneLine(m.err.Error()))
-	case m.status == "Saved ✓":
+	case strings.HasSuffix(m.status, "✓"):
 		left = lipgloss.NewStyle().Foreground(colOK).Render(m.status)
 	default:
 		left = lipgloss.NewStyle().Foreground(colDim).Render(m.status)
 	}
 
-	help := "tab/←→ focus · ↑↓ move · enter open · e edit · r refresh · q quit"
-	helpStyle := lipgloss.NewStyle().Foreground(colDim)
+	help := "↑↓ move · enter open · / search · n attach · e edit · mb/mn new · db/dd del · r refresh · q quit"
+	return joinFooter(left, help, m.width)
+}
 
-	gap := m.width - lipgloss.Width(left) - lipgloss.Width(help)
+// joinFooter places styled left text and right-aligned (raw) help on one line,
+// falling back to help-only when the terminal is too narrow for both.
+func joinFooter(left, help string, width int) string {
+	helpStyle := lipgloss.NewStyle().Foreground(colDim)
+	gap := width - lipgloss.Width(left) - lipgloss.Width(help)
 	if gap < 1 {
-		// Not enough room for both — show help only.
-		return helpStyle.Width(m.width).Render(truncate(help, m.width))
+		return helpStyle.Width(width).Render(truncate(help, width))
 	}
 	return left + strings.Repeat(" ", gap) + helpStyle.Render(help)
 }

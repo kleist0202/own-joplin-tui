@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
@@ -26,6 +28,9 @@ type model struct {
 	notes     []Note
 	note      Note // currently loaded note, with body
 
+	resources []Resource // attachments of the loaded note
+	resCursor int        // highlighted attachment index, or -1 for none
+
 	nbCursor    int // selected notebook index
 	noteCursor  int // selected note index
 	previewLine int // scroll offset within the preview
@@ -42,10 +47,44 @@ type model struct {
 	editPath     string
 	editNoteID   string
 	editOrigBody string
+
+	// pendingKey holds the first key of a two-key chord ("m" or "d"), or "".
+	pendingKey string
+
+	// text-input overlay (creating a notebook or note)
+	inputActive bool
+	inputKind   inputKind
+	inputBuffer string
+
+	// confirmation overlay (deleting a notebook or note)
+	confirmActive bool
+	confirmKind   deleteKind
+	confirmID     string
+	confirmName   string
+
+	// search state: when searchMode is set, the Notes pane shows results of
+	// searchQuery instead of the selected notebook's notes.
+	searchMode  bool
+	searchQuery string
 }
 
+type inputKind int
+
+const (
+	inputNotebook inputKind = iota
+	inputNote
+	inputSearch
+)
+
+type deleteKind int
+
+const (
+	deleteNotebook deleteKind = iota
+	deleteNote
+)
+
 func initialModel(c *Client) model {
-	return model{client: c, status: "Loading notebooks…", loading: true}
+	return model{client: c, status: "Loading notebooks…", loading: true, resCursor: -1}
 }
 
 // ---- messages ----
@@ -58,6 +97,24 @@ type notesMsg struct {
 }
 type noteLoadedMsg struct{ note Note }
 type noteSavedMsg struct{ note Note }
+type folderCreatedMsg struct{ folder Folder }
+type noteCreatedMsg struct{ note Note }
+type folderDeletedMsg struct{}
+type noteDeletedMsg struct{}
+type searchResultsMsg struct {
+	query string
+	notes []Note
+}
+type resourcesMsg struct {
+	noteID    string
+	resources []Resource
+}
+type resourceDownloadedMsg struct {
+	path   string
+	isText bool
+	err    error
+}
+type resourceOpenedMsg struct{ err error }
 type editFinishedMsg struct {
 	noteID  string
 	body    string
@@ -126,6 +183,192 @@ func (m model) saveNote(id, body string) tea.Cmd {
 			return errMsg{err}
 		}
 		return noteSavedMsg{n}
+	}
+}
+
+func (m model) createFolder(title string) tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		cx, cancel := ctx()
+		defer cancel()
+		f, err := c.CreateFolder(cx, title)
+		if err != nil {
+			return errMsg{err}
+		}
+		return folderCreatedMsg{f}
+	}
+}
+
+func (m model) createNote(title, parentID string) tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		cx, cancel := ctx()
+		defer cancel()
+		n, err := c.CreateNote(cx, title, parentID)
+		if err != nil {
+			return errMsg{err}
+		}
+		return noteCreatedMsg{n}
+	}
+}
+
+func (m model) deleteFolder(id string) tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		cx, cancel := ctx()
+		defer cancel()
+		if err := c.DeleteFolder(cx, id); err != nil {
+			return errMsg{err}
+		}
+		return folderDeletedMsg{}
+	}
+}
+
+func (m model) search(query string) tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		cx, cancel := ctx()
+		defer cancel()
+		notes, err := c.Search(cx, query)
+		if err != nil {
+			return errMsg{err}
+		}
+		return searchResultsMsg{query: query, notes: notes}
+	}
+}
+
+func (m model) loadResources(noteID string) tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		cx, cancel := ctx()
+		defer cancel()
+		rs, err := c.NoteResources(cx, noteID)
+		if err != nil {
+			return errMsg{err}
+		}
+		return resourcesMsg{noteID: noteID, resources: rs}
+	}
+}
+
+// downloadResource fetches an attachment to a temp file, then reports whether it
+// should be opened in $EDITOR (text) or the system opener (everything else).
+func (m model) downloadResource(r Resource) tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		cx, cancel := ctx()
+		defer cancel()
+		data, err := c.ResourceFile(cx, r.ID)
+		if err != nil {
+			return resourceDownloadedMsg{err: err}
+		}
+		pattern := "joplin-att-*"
+		if ext := resourceExt(r); ext != "" {
+			pattern += "." + ext
+		}
+		f, err := os.CreateTemp("", pattern)
+		if err != nil {
+			return resourceDownloadedMsg{err: err}
+		}
+		if _, err := f.Write(data); err != nil {
+			f.Close()
+			return resourceDownloadedMsg{err: err}
+		}
+		f.Close()
+		return resourceDownloadedMsg{path: f.Name(), isText: isTextResource(r)}
+	}
+}
+
+// openInEditor opens path in $EDITOR (a terminal program), removing it afterwards.
+func (m model) openInEditor(path string) tea.Cmd {
+	editor := os.Getenv("EDITOR")
+	if editor == "" {
+		editor = "vi"
+	}
+	parts := strings.Fields(editor)
+	cmd := exec.Command(parts[0], append(parts[1:], path)...)
+	return tea.ExecProcess(cmd, func(err error) tea.Msg {
+		os.Remove(path)
+		return resourceOpenedMsg{err: err}
+	})
+}
+
+// openInSystem launches the OS default application for path (e.g. an image
+// viewer) detached, leaving the temp file in place for it to read.
+func (m model) openInSystem(path string) tea.Cmd {
+	return func() tea.Msg {
+		cmd := openerCmd(path)
+		if cmd == nil {
+			return resourceOpenedMsg{err: fmt.Errorf("no system opener for %s", runtime.GOOS)}
+		}
+		if err := cmd.Start(); err != nil {
+			return resourceOpenedMsg{err: err}
+		}
+		return resourceOpenedMsg{}
+	}
+}
+
+func openerCmd(path string) *exec.Cmd {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("open", path)
+	case "windows":
+		return exec.Command("cmd", "/c", "start", "", path)
+	default:
+		return exec.Command("xdg-open", path)
+	}
+}
+
+// resourceName is the best human label for an attachment.
+func resourceName(r Resource) string {
+	if r.Title != "" {
+		return r.Title
+	}
+	if r.Filename != "" {
+		return r.Filename
+	}
+	return r.ID
+}
+
+// resourceExt returns the file extension (no dot) from metadata, or "".
+func resourceExt(r Resource) string {
+	if r.FileExtension != "" {
+		return r.FileExtension
+	}
+	for _, s := range []string{r.Filename, r.Title} {
+		if i := strings.LastIndex(s, "."); i >= 0 && i < len(s)-1 {
+			return s[i+1:]
+		}
+	}
+	return ""
+}
+
+// isTextResource reports whether an attachment is best opened in a text editor.
+func isTextResource(r Resource) bool {
+	if strings.HasPrefix(r.Mime, "text/") {
+		return true
+	}
+	switch r.Mime {
+	case "application/json", "application/xml", "application/x-yaml", "application/javascript":
+		return true
+	}
+	switch strings.ToLower(resourceExt(r)) {
+	case "md", "markdown", "txt", "text", "json", "csv", "tsv", "log", "xml",
+		"yaml", "yml", "ini", "toml", "conf", "sh", "html", "htm", "js", "ts",
+		"go", "py", "c", "cpp", "h", "java", "sql", "rs", "rb":
+		return true
+	}
+	return false
+}
+
+func (m model) deleteNote(id string) tea.Cmd {
+	c := m.client
+	return func() tea.Msg {
+		cx, cancel := ctx()
+		defer cancel()
+		if err := c.DeleteNote(cx, id); err != nil {
+			return errMsg{err}
+		}
+		return noteDeletedMsg{}
 	}
 }
 
