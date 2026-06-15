@@ -115,6 +115,7 @@ type resourceDownloadedMsg struct {
 	err    error
 }
 type resourceOpenedMsg struct{ err error }
+type clipboardCopiedMsg struct{ err error }
 type editFinishedMsg struct {
 	noteID  string
 	body    string
@@ -315,6 +316,66 @@ func openerCmd(path string) *exec.Cmd {
 		return exec.Command("cmd", "/c", "start", "", path)
 	default:
 		return exec.Command("xdg-open", path)
+	}
+}
+
+// selectedNote returns the note the user is currently acting on: the loaded
+// note when previewing, otherwise the one highlighted in the notes list.
+func (m model) selectedNote() (Note, bool) {
+	if m.focus == panePreview && m.note.ID != "" {
+		return m.note, true
+	}
+	if m.noteCursor >= 0 && m.noteCursor < len(m.notes) {
+		return m.notes[m.noteCursor], true
+	}
+	if m.note.ID != "" {
+		return m.note, true
+	}
+	return Note{}, false
+}
+
+// noteLink formats a note as a Joplin internal markdown link: [title](:/id).
+func noteLink(n Note) string {
+	title := n.Title
+	if title == "" {
+		title = "(untitled)"
+	}
+	return fmt.Sprintf("[%s](:/%s)", title, n.ID)
+}
+
+// copyToClipboard writes text to the system clipboard via an external tool.
+func (m model) copyToClipboard(text string) tea.Cmd {
+	return func() tea.Msg {
+		cmd, err := clipboardCmd()
+		if err != nil {
+			return clipboardCopiedMsg{err: err}
+		}
+		cmd.Stdin = strings.NewReader(text)
+		if err := cmd.Run(); err != nil {
+			return clipboardCopiedMsg{err: err}
+		}
+		return clipboardCopiedMsg{}
+	}
+}
+
+// clipboardCmd picks an available clipboard tool for the current platform.
+func clipboardCmd() (*exec.Cmd, error) {
+	switch runtime.GOOS {
+	case "darwin":
+		return exec.Command("pbcopy"), nil
+	case "windows":
+		return exec.Command("clip"), nil
+	default:
+		for _, c := range [][]string{
+			{"wl-copy"},
+			{"xclip", "-selection", "clipboard"},
+			{"xsel", "--clipboard", "--input"},
+		} {
+			if _, err := exec.LookPath(c[0]); err == nil {
+				return exec.Command(c[0], c[1:]...), nil
+			}
+		}
+		return nil, fmt.Errorf("no clipboard tool found (install wl-clipboard, xclip or xsel)")
 	}
 }
 

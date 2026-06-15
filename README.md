@@ -11,13 +11,16 @@ Terminalowy klient [Joplin](https://joplinapp.org/) napisany w Go z użyciem
 │ Projekty   ││ TODO           ││                              │
 │ Dziennik   ││ Pomysły        ││ - punkt pierwszy             │
 └────────────┘└────────────────┘└──────────────────────────────┘
- Ready                tab/←→ focus · ↑↓ move · enter open · e edit · r refresh · q quit
+ Ready      ↑↓ move · enter open · / search · n attach · y link · e edit · q quit
 ```
 
 ## Wymagania
 
 - Go 1.18+
 - Joplin Desktop z włączoną usługą **Web Clipper**
+- (opcjonalnie) narzędzie schowka dla skrótu `y` — kopiowania linku do notatki:
+  - **Linux**: `wl-clipboard` (Wayland) albo `xclip` / `xsel` (X11),
+  - **macOS**: `pbcopy` (wbudowane), **Windows**: `clip` (wbudowane).
 
 ## Autoryzacja
 
@@ -68,8 +71,33 @@ go build -o joplin-tui .
 | `g` / `G`          | początek / koniec listy                            |
 | `enter`            | wejście (notatnik → notatki → podgląd notatki)     |
 | `e`                | edycja bieżącej notatki w `$EDITOR`                |
+| `/`                | wyszukiwanie pełnotekstowe notatek                 |
+| `n` / `N`          | (w podglądzie) następny / poprzedni załącznik      |
+| `y`                | kopiuj link do zaznaczonej notatki do schowka      |
+| `mb` / `mn`        | nowy notatnik / nowa notatka                       |
+| `db` / `dd`        | usuń notatnik / usuń notatkę (z potwierdzeniem)    |
 | `r`                | odśwież notatniki i notatki                        |
+| `esc`              | wyjście z trybu wyszukiwania / anulowanie nakładki |
 | `q` / `ctrl+c`     | wyjście                                            |
 
 Po wyjściu z edytora, jeśli treść się zmieniła, notatka jest zapisywana w
 Joplinie (`PUT /notes/:id`), a lista notatek odświeżana.
+
+## Wyszukiwanie
+
+Klawisz `/` otwiera pole wyszukiwania w stopce. Wpisz zapytanie i naciśnij
+`enter` — wyniki (notatki ze wszystkich notatników) pojawią się w panelu Notes.
+`esc` wraca do zwykłego przeglądania notatnika.
+
+## Załączniki
+
+Po otwarciu notatki w podglądzie jej załączniki pojawiają się na dole panelu.
+Klawiszami `n` / `N` przewijasz zaznaczenie, a `enter` otwiera wybrany załącznik:
+pliki tekstowe w `$EDITOR`, a resztę (obrazy, PDF…) w domyślnej aplikacji
+systemowej (`xdg-open` / `open` / `start`).
+
+## Linkowanie notatek
+
+Link do innej notatki w Joplinie to markdown `[tytuł](:/ID_notatki)`. Najedź na
+notatkę-cel (lub otwórz ją w podglądzie) i naciśnij `y` — gotowy link trafi do
+schowka. Wklej go w `$EDITOR` podczas edycji notatki, w której chcesz odnośnik.

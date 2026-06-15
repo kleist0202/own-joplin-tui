@@ -118,6 +118,15 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "Opened ✓"
 		return m, nil
 
+	case clipboardCopiedMsg:
+		if msg.err != nil {
+			m.err = msg.err
+			m.status = "Clipboard error"
+			return m, nil
+		}
+		m.status = "Note link copied ✓"
+		return m, nil
+
 	case noteSavedMsg:
 		m.loading = false
 		m.note = msg.note
@@ -227,6 +236,15 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.inputBuffer = ""
 		m.status = "Search:"
 		return m, nil
+
+	case "y":
+		n, ok := m.selectedNote()
+		if !ok {
+			m.status = "No note selected to link"
+			return m, nil
+		}
+		m.status = "Copying link…"
+		return m, m.copyToClipboard(noteLink(n))
 
 	case "n":
 		if m.focus == panePreview {

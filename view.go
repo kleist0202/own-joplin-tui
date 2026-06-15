@@ -242,7 +242,7 @@ func (m model) renderFooter() string {
 		left = lipgloss.NewStyle().Foreground(colDim).Render(m.status)
 	}
 
-	help := "↑↓ move · enter open · / search · n attach · e edit · mb/mn new · db/dd del · r refresh · q quit"
+	help := "↑↓ move · enter open · / search · n attach · y link · e edit · mb/mn new · db/dd del · r refresh · q quit"
 	return joinFooter(left, help, m.width)
 }
 
